@@ -1,12 +1,15 @@
 {
-  "name": "unkernel",
-  "version": "0.3.0",
+  "name": "@nodesandbox-ai/unkernel",
+  "version": "0.3.0-nodesandbox.1",
   "description": "Linux on WebAssembly: boot Alpine, Debian or your own aarch64 Linux userland in Node or the browser",
   "license": "MIT AND GPL-2.0-only",
   "author": "Pooya Parsa <pooya@pi0.io>",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/pithings/unkernel.git"
+    "url": "git+https://github.com/nodesandbox-ai/unkernel.git"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "type": "module",
   "sideEffects": false,
