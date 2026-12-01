@@ -1,0 +1,204 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nodesandbox <nodesandbox-ai@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 04:05:27 +0000
+Subject: [PATCH] wasm: binfmt_kwjs, JavaScript programs compiled into an ELF
+ run on the host's engine
+
+A program made with "bun build --compile" is an ELF copy of the Bun
+runtime with the program's modules in a section named .bun, which ends
+with Bun's trailer. Run as an ELF it is a JavaScript engine on the
+emulated CPU. The host has an engine of its own.
+
+The exec of such a file becomes /run/kw/bin/kwjs PATH ARGV0 [ARG...],
+as binfmt_misc's P flag would make it; binfmt_misc itself matches a
+file's first bytes, which here are the Bun runtime's. kwjs is a host
+command the host adds when it can run these programs. Without it the
+ELF loader runs the file as before.
+---
+ fs/Kconfig.binfmt |  12 ++++
+ fs/Makefile       |   1 +
+ fs/binfmt_kwjs.c  | 143 ++++++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 156 insertions(+)
+ create mode 100644 fs/binfmt_kwjs.c
+
+diff --git a/fs/Kconfig.binfmt b/fs/Kconfig.binfmt
+--- a/fs/Kconfig.binfmt
++++ b/fs/Kconfig.binfmt
+@@ -110,6 +110,18 @@ config BINFMT_SCRIPT
+ 
+ 	  Most systems will not boot if you say M or N here.  If unsure, say Y.
+ 
++config BINFMT_KWJS
++	bool "Run JavaScript programs compiled into an ELF on the host's engine"
++	depends on WASM && BINFMT_ELF
++	default y
++	help
++	  A program made with "bun build --compile" (Claude Code, OpenCode)
++	  is an ELF copy of the Bun runtime with the program's modules in a
++	  ".bun" section. With this option the exec of such a file runs
++	  /run/kw/bin/kwjs with the file's path and arguments instead, a
++	  host command that runs the program on the host's JavaScript
++	  engine. Without that command the file runs as the ELF it is.
++
+ config ARCH_HAS_BINFMT_FLAT
+ 	bool
+ 
+diff --git a/fs/Makefile b/fs/Makefile
+--- a/fs/Makefile
++++ b/fs/Makefile
+@@ -35,6 +35,7 @@ obj-$(CONFIG_FILE_LOCKING)      += locks.o
+ obj-$(CONFIG_BINFMT_MISC)	+= binfmt_misc.o
+ obj-$(CONFIG_BINFMT_MISC_BPF)	+= binfmt_misc_bpf.o
+ obj-$(CONFIG_BINFMT_SCRIPT)	+= binfmt_script.o
++obj-$(CONFIG_BINFMT_KWJS)	+= binfmt_kwjs.o
+ obj-$(CONFIG_BINFMT_ELF)	+= binfmt_elf.o
+ obj-$(CONFIG_COMPAT_BINFMT_ELF)	+= compat_binfmt_elf.o
+ obj-$(CONFIG_BINFMT_ELF_FDPIC)	+= binfmt_elf_fdpic.o
+diff --git a/fs/binfmt_kwjs.c b/fs/binfmt_kwjs.c
+new file mode 100644
+--- /dev/null
++++ b/fs/binfmt_kwjs.c
+@@ -0,0 +1,143 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * binfmt_kwjs: run a JavaScript program that was compiled into an ELF
++ * executable on the host's JavaScript engine.
++ *
++ * `bun build --compile` appends a program's modules to a copy of the Bun
++ * runtime (Claude Code and OpenCode are released this way). Run as the ELF
++ * file it is, such a program is a JavaScript engine on the emulated CPU.
++ * The host has an engine of its own, so the exec of one becomes
++ *
++ *	/run/kw/bin/kwjs PATH ARGV0 [ARG...]
++ *
++ * as binfmt_misc with the P flag would run it. /run/kw/bin/kwjs is a host
++ * command (kwcmd), which the host adds when it can run such programs.
++ * Without it the ELF loader runs the file as before.
++ *
++ * binfmt_misc cannot tell these files: it matches a file's first bytes,
++ * and theirs are the Bun runtime's. What marks them is a section named
++ * ".bun" that ends with Bun's trailer. The host tells them the same way
++ * (a file only one side took for such a program would go back and forth).
++ */
++#include <linux/binfmts.h>
++#include <linux/elf.h>
++#include <linux/err.h>
++#include <linux/file.h>
++#include <linux/fs.h>
++#include <linux/init.h>
++#include <linux/module.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++
++#define KWJS_INTERP	"/run/kw/bin/kwjs"
++/* The Bun runtime alone is tens of megabytes: smaller files are not read. */
++#define KWJS_MIN_SIZE	(1 << 20)
++#define KWJS_MAX_SHDRS	512
++
++static const char kwjs_bun_trailer[16] = "\n---- Bun! ----\n";
++static const char kwjs_bun_section[5] = ".bun";
++
++static bool kwjs_read(struct file *file, void *buf, size_t len, loff_t pos)
++{
++	return kernel_read(file, buf, len, &pos) == len;
++}
++
++static bool kwjs_trailer_ends_at(struct file *file, u64 end, loff_t size)
++{
++	char tail[sizeof(kwjs_bun_trailer)];
++
++	if (end < sizeof(tail) || end > size)
++		return false;
++	return kwjs_read(file, tail, sizeof(tail), end - sizeof(tail)) &&
++	       !memcmp(tail, kwjs_bun_trailer, sizeof(tail));
++}
++
++static bool kwjs_is_bun(struct linux_binprm *bprm)
++{
++	const struct elf64_hdr *eh = (const struct elf64_hdr *)bprm->buf;
++	struct file *file = bprm->file;
++	loff_t size = i_size_read(file_inode(file));
++	struct elf64_shdr *sh;
++	const struct elf64_shdr *names;
++	char name[sizeof(kwjs_bun_section)];
++	unsigned int i, n = eh->e_shnum;
++	bool found = false;
++
++	if (memcmp(eh->e_ident, ELFMAG, SELFMAG) ||
++	    eh->e_ident[EI_CLASS] != ELFCLASS64 ||
++	    eh->e_ident[EI_DATA] != ELFDATA2LSB || size < KWJS_MIN_SIZE)
++		return false;
++	if (eh->e_shentsize != sizeof(*sh) || !n || n > KWJS_MAX_SHDRS ||
++	    eh->e_shstrndx >= n)
++		return false;
++	sh = kmalloc_array(n, sizeof(*sh), GFP_KERNEL);
++	if (!sh)
++		return false;
++	if (!kwjs_read(file, sh, n * sizeof(*sh), eh->e_shoff))
++		goto out;
++	names = &sh[eh->e_shstrndx];
++	for (i = 0; i < n; i++) {
++		if (sh[i].sh_type == SHT_NOBITS ||
++		    sh[i].sh_name >= names->sh_size ||
++		    names->sh_size - sh[i].sh_name < sizeof(name) ||
++		    !kwjs_read(file, name, sizeof(name),
++			       names->sh_offset + sh[i].sh_name) ||
++		    memcmp(name, kwjs_bun_section, sizeof(name)))
++			continue;
++		found = sh[i].sh_size <= size &&
++			kwjs_trailer_ends_at(file,
++					     sh[i].sh_offset + sh[i].sh_size,
++					     size);
++		break;
++	}
++out:
++	kfree(sh);
++	return found;
++}
++
++static int load_kwjs(struct linux_binprm *bprm)
++{
++	struct file *file;
++	int ret;
++
++	if (bprm->interp_flags & BINPRM_FLAGS_PATH_INACCESSIBLE)
++		return -ENOEXEC;
++	if (!kwjs_is_bun(bprm))
++		return -ENOEXEC;
++	/* Nobody to hand it to: the ELF loader runs it. */
++	file = open_exec(KWJS_INTERP);
++	if (IS_ERR(file))
++		return -ENOEXEC;
++
++	/* argv: the helper, the program's path, then argv as it was. */
++	ret = copy_string_kernel(bprm->interp, bprm);
++	if (ret < 0)
++		goto err;
++	bprm->argc++;
++	ret = copy_string_kernel(KWJS_INTERP, bprm);
++	if (ret < 0)
++		goto err;
++	bprm->argc++;
++	ret = bprm_change_interp(KWJS_INTERP, bprm);
++	if (ret < 0)
++		goto err;
++	bprm->interpreter = file;
++	return 0;
++err:
++	exe_file_allow_write_access(file);
++	fput(file);
++	return ret;
++}
++
++static struct linux_binfmt kwjs_format = {
++	.module		= THIS_MODULE,
++	.load_binary	= load_kwjs,
++};
++
++static int __init init_kwjs_binfmt(void)
++{
++	/* Ahead of the ELF loader, which would take these files. */
++	insert_binfmt(&kwjs_format);
++	return 0;
++}
++fs_initcall(init_kwjs_binfmt);
