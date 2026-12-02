@@ -43,6 +43,8 @@ import { CameraChunkQueue, ChunkRingReader, type ChunkCounts } from "./camera-ch
 import { cameraCompressed, type CameraCodec } from "./camera-pixels.ts";
 import { sharedNow } from "./worker-devices.ts";
 import { SharedServer, applyEvdev } from "./worker-shared.ts";
+import { VsockDelegateServer } from "./vsock-delegate.ts";
+import { VSOCK_GUEST_CID, VSOCK_HEADER_SIZE, VSOCK_HOST_CID, VSOCK_OP_RST, VSOCK_TYPE_STREAM, encodeVsockPacket } from "./vsock.ts";
 import { ShmShareServer, type ShmInfo } from "./shm.ts";
 import { serialTransfer, type SerialDown } from "./serial.ts";
 import { btTransfer, type BtDown } from "./bluetooth.ts";
@@ -298,7 +300,31 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 		vsockIn++;
 		kernel.vsock.deliver(pkt);
 	};
+	// Connections other threads hold (vsock-delegate.ts), by host port: the guest's packets
+	// for one go into its ring, from inside the import, and never to the owner.
+	const delegates = new Map<number, { server: VsockDelegateServer; port: MessagePort }>();
+	let guestCid = VSOCK_GUEST_CID;
+	const endDelegate = (hostPort: number, kernel: Kernel | undefined) => {
+		const d = delegates.get(hostPort);
+		if (!d) return;
+		delegates.delete(hostPort);
+		if (shared) shared.vsockDelegates = shared.vsockDelegates.filter((s) => s !== d.server);
+		d.server.close();
+		d.port.onmessage = null;
+		d.port.close();
+		// The guest's end must not wait for a peer that is gone.
+		if (kernel && !kernel.result && d.server.peerPort)
+			deliverVsock(kernel, encodeVsockPacket({ srcCid: VSOCK_HOST_CID, dstCid: guestCid, srcPort: hostPort, dstPort: d.server.peerPort, type: VSOCK_TYPE_STREAM, op: VSOCK_OP_RST, flags: 0, bufAlloc: 0, fwdCnt: 0 }));
+	};
 	const onVsockPacket = (pkt: Uint8Array) => {
+		if (delegates.size && pkt.length >= VSOCK_HEADER_SIZE) {
+			const dv = new DataView(pkt.buffer, pkt.byteOffset, VSOCK_HEADER_SIZE);
+			const d = delegates.get(dv.getUint32(20, true));
+			if (d) {
+				d.server.push(pkt, dv.getUint32(16, true));
+				return;
+			}
+		}
 		vsockBytes += pkt.length;
 		if (vsockOut.push(pkt) === 1) queueMicrotask(flushVsock);
 		if (vsockBytes >= 65536 || vsockOut.length >= 64) flushVsock();
@@ -471,7 +497,10 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 				soundIn: soundIn ?? false,
 				camera: camera ?? false,
 				// The protocol (VsockHost) runs on the owner; this side passes the packets.
-				vsock: spec.vsock ? { raw: { onPacket: onVsockPacket, onInit: (guestCid, rxMax) => post({ t: "vsock-ready", guestCid, rxMax }), keep: spec.vsockKeep } } : false,
+				vsock: spec.vsock ? { raw: { onPacket: onVsockPacket, onInit: (cid, rxMax) => {
+					guestCid = cid;
+					post({ t: "vsock-ready", guestCid: cid, rxMax });
+				}, keep: spec.vsockKeep } } : false,
 				shm: !!spec.shm,
 				serial: spec.serial ? { ports: spec.serial, raw: { send: onSerial } } : false,
 				bluetooth: spec.bluetooth ? { raw: { send: onBt } } : false,
@@ -533,6 +562,7 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 			clearInterval(timer);
 			clearInterval(pollTimer);
 			shared?.detach();
+			for (const hostPort of [...delegates.keys()]) endDelegate(hostPort, undefined);
 			flush();
 			flushVsock();
 			flushSerial();
@@ -695,6 +725,27 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 		}
 		case "kick":
 			shared?.kicked();
+			break;
+		case "vsock-delegate": {
+			const { hostPort, buffer, port } = msg;
+			const server = new VsockDelegateServer(buffer, hostPort);
+			if (!shared || !instance || instance.kernel.result) {
+				// No shared transport, or no kernel: the delegate finds its buffer closed.
+				server.close();
+				port.close();
+				break;
+			}
+			endDelegate(hostPort, instance.kernel);
+			delegates.set(hostPort, { server, port });
+			shared.vsockDelegates.push(server);
+			// The delegate's kick, as the owner's: it wrote while the kernel waited idle.
+			port.onmessage = () => shared?.kicked();
+			// What it wrote before this message arrived.
+			shared.kicked();
+			break;
+		}
+		case "vsock-undelegate":
+			endDelegate(msg.hostPort, instance?.kernel);
 			break;
 		case "display-size":
 			displaySize = msg.size;

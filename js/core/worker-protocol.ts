@@ -197,6 +197,13 @@ export type ToWorker =
 	| { t: "camera-chunk"; gen: number; data: Uint8Array; key: boolean; at: number }
 	/** Shared transport: the owner wrote into the control block while the kernel waited idle. */
 	| { t: "kick" }
+	/**
+	 * Shared transport: hand the vsock packets of host port `hostPort` to another thread
+	 * (vsock-delegate.ts). `port` (transferred) is that thread's: a message on it is a "kick".
+	 */
+	| { t: "vsock-delegate"; hostPort: number; buffer: SharedArrayBuffer; port: MessagePort }
+	/** End a delegate: its connection is reset and its buffer marked closed. */
+	| { t: "vsock-undelegate"; hostPort: number }
 	/** vsock packets for the guest (header and payload each; transferred), in order; the shared transport puts them in its ring instead (worker-shared.ts). */
 	| { t: "vsock"; packets: Uint8Array[] }
 	/** netTunnel: IPv4 packets from the tunnel for the guest (transferred), in order. */

@@ -2313,3 +2313,24 @@ parts that are easy to get wrong.
   10.0.2.15 is rewritten to the tailnet address). A raw-Ethernet
   relay backend is not useful: v86's relay gave DHCP but no upstream DNS
   or TCP.
+
+## vsock delegates (`js/core/vsock-delegate.ts`)
+
+- `WorkerKernel.vsockDelegate()` gives another thread one vsock connection
+  to hold: that thread and the kernel's worker exchange the packets through
+  one SharedArrayBuffer (two rings), and the thread blocks on the answer
+  with `Atomics.wait`. The owner is not on the path. It exists for a thread
+  that answers a synchronous call with a guest program's help. Shared
+  transport only (it rings the shared control block's bell and posts a
+  "kick" on its own port when the kernel waits idle).
+- The worker takes a delegate's packets where it takes the owner's
+  (`SharedServer.drain()`), and writes the guest's packets for a delegated
+  host port into its ring from inside the vsock import (`onVsockPacket` in
+  `worker-serve.ts`); they never reach the owner's `VsockHost`.
+- Delegated host ports are 32768 to 49151, below `VsockHost`'s own.
+- The delegate speaks the protocol itself (`VsockDelegateConnection`). Its
+  credit must fit the receive ring (`VSOCK_DELEGATE_MAX_CREDIT`): a packet
+  that does not fit is dropped and counted.
+- A consumer may carry its own copy of the delegate's end (nodesandbox's
+  runtime does): the buffer layout and the packets are the contract.
+

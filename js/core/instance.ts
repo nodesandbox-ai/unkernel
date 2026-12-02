@@ -15,6 +15,7 @@ import type { ProfileOptions, ProfileReport, SamplerHandle, SamplerInit } from "
 import type { SoundHost, SoundInOption, SoundInStats, SoundOption, SoundState, SoundStats } from "./sound.ts";
 import { CameraFrameStore, prepareCamera, type CameraFormat, type CameraOption, type CameraStats } from "./camera.ts";
 import { VsockHost, type Vsock, type VsockStats } from "./vsock.ts";
+import type { VsockDelegate } from "./vsock-delegate.ts";
 import { inlineShm, type Shm, type ShmClient, type ShmStats } from "./shm.ts";
 import { SerialHost, serialPorts, type Serial, type SerialOption, type SerialStats } from "./serial.ts";
 import { BluetoothHost, type Bluetooth, type BluetoothOption, type BluetoothStats } from "./bluetooth.ts";
@@ -584,6 +585,13 @@ export interface KernelHandle {
 	 * protocol runs on this thread and the packets cross as messages.
 	 */
 	readonly vsock: Vsock | undefined;
+	/**
+	 * Worker mode with the shared transport: a vsock connection for another
+	 * thread to hold and block on (WorkerKernel.vsockDelegate()). Absent inline.
+	 */
+	vsockDelegate?(): VsockDelegate | undefined;
+	/** End a vsockDelegate() connection. */
+	vsockUndelegate?(hostPort: number): void;
 	/**
 	 * Run `file` with `args` in the guest (no file: root's login shell),
 	 * served by the guest's kwtty over vsock (tty.ts): on its own pty, a Pty

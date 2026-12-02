@@ -22,6 +22,7 @@ import type { SoundInOption, SoundOption, SoundState } from "./sound.ts";
 import { cameraSourceCodecs, createCameraFrames, type CameraFormat, type CameraFrameStore, type CameraOption } from "./camera.ts";
 import { createChunkRing } from "./camera-chunks.ts";
 import { VsockHost, type VsockStats } from "./vsock.ts";
+import { SHARED_BELL, SHARED_IDLE, newVsockDelegateBuffer, type VsockDelegate } from "./vsock-delegate.ts";
 import { ShmClient, ShmError, ShmInPlace, type ShmCall, type ShmCallResult, type ShmLocal } from "./shm.ts";
 import { SerialHost, serialPorts, type SerialOption } from "./serial.ts";
 import { BluetoothHost, type BluetoothOption } from "./bluetooth.ts";
@@ -196,6 +197,10 @@ export interface WorkerKernelOptions {
  * state and return values are this thread's mirror, and a `display`
  * function is asked here, at boot, on resize() and on updateDisplaySize().
  */
+/** Host ports of delegated connections (vsockDelegate()): below VsockHost's own (49152 up). */
+const VSOCK_DELEGATE_FIRST_PORT = 32768;
+const VSOCK_DELEGATE_PORTS = 16384;
+
 export class WorkerKernel implements KernelHandle {
 	/** The command line it booted with. */
 	cmdline = "";
@@ -242,6 +247,8 @@ export class WorkerKernel implements KernelHandle {
 	/** With the camera option: the stream as the worker last reported it. */
 	#cameraFormat: CameraFormat | null | undefined;
 	#shared: SharedOwner | undefined;
+	/** The shared transport's control block (vsockDelegate() gives it to the delegate's thread, for the bell). */
+	#control: SharedArrayBuffer | undefined;
 	#console: ConsoleRingReader | undefined;
 	#encoder: TextEncoder | undefined;
 	#vsock: VsockHost | undefined;
@@ -297,7 +304,10 @@ export class WorkerKernel implements KernelHandle {
 		this.#onDisplay = opts.onDisplay;
 		this.#onInput = opts.onInput;
 		const post = (m: ToWorker, transfer?: ArrayBuffer[]) => { if (!this.#result) endpoint.post(m, transfer); };
-		if (opts.shared) this.#shared = new SharedOwner(opts.shared, post);
+		if (opts.shared) {
+			this.#shared = new SharedOwner(opts.shared, post);
+			this.#control = opts.shared;
+		}
 		if (opts.console) {
 			// Every CPU's console output, read here as it is written (console-ring.ts).
 			this.#console = new ConsoleRingReader(new ConsoleRing(opts.console), (b) => this.#emit(b.bytes));
@@ -848,6 +858,39 @@ export class WorkerKernel implements KernelHandle {
 	 */
 	get vsock(): VsockHost | undefined {
 		return this.#vsock;
+	}
+
+	#delegatePorts = new Set<number>();
+	#nextDelegatePort = VSOCK_DELEGATE_FIRST_PORT;
+
+	/**
+	 * A vsock connection for another thread to hold (vsock-delegate.ts): it
+	 * exchanges the packets with the kernel's worker itself, through shared
+	 * memory, and may block on the guest's answer; this thread is not on the
+	 * path. Post the result to that thread (transfer its `port`), which then
+	 * speaks the vsock protocol from `hostPort`. Undefined without the shared
+	 * transport or the vsock option, and once the kernel exited. End it with
+	 * vsockUndelegate(hostPort): the guest's end of the connection is reset.
+	 */
+	vsockDelegate(): VsockDelegate | undefined {
+		if (!this.#shared || !this.#vsock || !this.#control || this.#result || typeof MessageChannel !== "function") return undefined;
+		let hostPort = this.#nextDelegatePort;
+		for (let tries = 0; this.#delegatePorts.has(hostPort); tries++) {
+			if (tries > VSOCK_DELEGATE_PORTS) return undefined;
+			hostPort = hostPort + 1 >= VSOCK_DELEGATE_FIRST_PORT + VSOCK_DELEGATE_PORTS ? VSOCK_DELEGATE_FIRST_PORT : hostPort + 1;
+		}
+		this.#nextDelegatePort = hostPort + 1 >= VSOCK_DELEGATE_FIRST_PORT + VSOCK_DELEGATE_PORTS ? VSOCK_DELEGATE_FIRST_PORT : hostPort + 1;
+		this.#delegatePorts.add(hostPort);
+		const buffer = newVsockDelegateBuffer();
+		const { port1, port2 } = new MessageChannel();
+		this.#endpoint.post({ t: "vsock-delegate", hostPort, buffer, port: port2 }, [port2 as unknown as ArrayBuffer]);
+		return { buffer, control: this.#control, bell: SHARED_BELL, idle: SHARED_IDLE, port: port1, hostPort, guestCid: this.#vsock.guestCid, maxPayload: this.#vsock.maxPayload };
+	}
+
+	/** End a vsockDelegate() connection. */
+	vsockUndelegate(hostPort: number): void {
+		if (!this.#delegatePorts.delete(hostPort) || this.#result) return;
+		this.#endpoint.post({ t: "vsock-undelegate", hostPort });
 	}
 
 	/** A program on its own pty or on pipes, and exec(), as inline (tty.ts; the protocol runs on this thread). */

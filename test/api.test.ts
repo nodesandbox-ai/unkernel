@@ -1312,6 +1312,54 @@ console.log(stdout.trim());
 			assert.deepEqual(vm.stats().vsock, st);
 		});
 
+
+		test("vsock delegate: a connection another thread holds and blocks on (here this one), 1 MiB each way by checksum, undelegate resets the guest's end",
+			{ skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, async (t) => {
+			const { vm, s, waitFor } = k;
+			await waitFor(PROMPT);
+			if (!(vm instanceof sdk.WorkerKernel)) {
+				assert.equal((vm as import("../js/node.ts").KernelHandle).vsockDelegate, undefined, "inline: no delegate");
+				return;
+			}
+			const d = vm.vsockDelegate();
+			assert.ok(d, "a delegate with the shared transport");
+			assert.ok(d.hostPort >= 32768 && d.hostPort < 49152, `host port ${d.hostPort}`);
+			const SIZE = 1 << 20;
+			const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+			let at = s.text.length;
+			vm.write(`head -c ${SIZE} /dev/urandom > /tmp/dblob; kwbox vsock listen 5003 < /tmp/dblob > /tmp/din; echo rc=$?; sha256sum /tmp/dblob /tmp/din\n`);
+			await waitFor(/kwvsock: listening on port 5003/, at);
+			const data = new Uint8Array(SIZE);
+			for (let i = 0, x = 4321; i < SIZE; i++) data[i] = (x = (x * 1103515245 + 12345) >>> 0) >>> 24;
+			// From here to close() this thread only blocks (Atomics.wait): the worker alone carries the packets.
+			const conn = new sdk.VsockDelegateConnection(d);
+			conn.connect(5003);
+			conn.write(data);
+			conn.shutdown();
+			const got: Uint8Array[] = [];
+			for (let chunk = conn.read(60000); chunk; chunk = conn.read(60000)) got.push(chunk.slice());
+			conn.close();
+			await waitFor(/rc=\d+[\s\S]*\/tmp\/din/, at, 120000);
+			const out = s.text.slice(at);
+			assert.match(out, /rc=0/, out);
+			assert.equal(out.match(/([0-9a-f]{64})\s+\/tmp\/din/)?.[1], sha(data), "the guest got exactly what the delegate sent");
+			assert.equal(sha(Buffer.concat(got)), out.match(/([0-9a-f]{64})\s+\/tmp\/dblob/)?.[1], "the delegate got exactly what the guest sent");
+			// A refused connection, on the same delegate.
+			assert.throws(() => new sdk.VsockDelegateConnection(d).connect(5099), { code: "ECONNREFUSED" });
+			// Ending the delegate resets the guest's end.
+			at = s.text.length;
+			// The guest has nothing to send and waits for the peer's end of stream, which only the reset brings.
+			vm.write("kwbox vsock listen 5004 < /dev/null > /dev/null; echo ended=$?\n");
+			await waitFor(/kwvsock: listening on port 5004/, at);
+			const held = new sdk.VsockDelegateConnection(d);
+			held.connect(5004);
+			await new Promise((r) => setTimeout(r, 300));
+			assert.doesNotMatch(s.text.slice(at), /ended=\d/, "the guest waits while the delegate holds the connection");
+			vm.vsockUndelegate(d.hostPort);
+			await waitFor(/ended=\d/, at);
+			assert.equal(held.read(5000), null, "the delegate's buffer is closed");
+			t.diagnostic(`delegate on host port ${d.hostPort}`);
+		});
 		test("shm: guest shmem files read and written in place by name and by a guest export's id; sparse, resized, refused, released",
 			{ skip: !kernelHasShm && "the kernel under test has no kwshm" }, async () => {
 			const { createHash } = await import("node:crypto");

@@ -83,6 +83,7 @@ import { xrgbToRgba, type DisplayFrame, type DisplayMode } from "./display.ts";
 import type { InputHost } from "./input.ts";
 import type { Kernel } from "./kernel.ts";
 import { EVDEV_OP, type FromWorker, type ToWorker } from "./worker-protocol.ts";
+import type { VsockDelegateServer } from "./vsock-delegate.ts";
 
 /** Which way the owner and the kernel talk: on one thread, or worker mode by messages or with shared memory. */
 export type KernelTransport = "inline" | "messages" | "shared";
@@ -441,6 +442,8 @@ export class SharedServer {
 	#published = 0;
 	/** The display could not get a frame buffer: frames go by messages ("frame-want"). */
 	framesByMessage = false;
+	/** vsock connections other threads hold (vsock-delegate.ts): their TX rings are drained with the owner's. */
+	vsockDelegates: VsockDelegateServer[] = [];
 
 	constructor(buffer: SharedArrayBuffer, post: (msg: FromWorker, transfer?: ArrayBuffer[]) => void, log: (msg: string) => void) {
 		this.#ctl = new Int32Array(buffer, 0, CTL_BYTES / 4);
@@ -558,6 +561,8 @@ export class SharedServer {
 			}
 			Atomics.store(c, VS_TAIL, vt);
 		}
+		// Delegates' packets (vsock-delegate.ts): their writers ring the same bell.
+		if (this.vsockDelegates.length && t.vsock) for (const d of this.vsockDelegates) d.drain(t.vsock);
 		this.#serveFrames(t.kernel, running);
 	}
 

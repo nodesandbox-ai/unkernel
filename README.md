@@ -656,6 +656,26 @@ These are byte streams with real flow control and no network in between.
 vsock is on unless you pass `vsock: false`.
 
 ```js
+// Worker mode: a connection for another thread, which may block on the guest's answer.
+const delegate = vm.vsockDelegate();             // undefined without the shared transport
+otherThread.postMessage(delegate, [delegate.port]);
+// On that thread (it never has to return to its event loop):
+const conn = new VsockDelegateConnection(delegate);
+conn.connect(6000);
+conn.write(request);
+const answer = conn.read();                      // Atomics.wait until the guest sends
+```
+
+`vm.vsockDelegate()` hands one connection's packets to another thread:
+that thread and the kernel's worker exchange them through a
+SharedArrayBuffer, so a thread that is answering a synchronous call (and
+cannot await) still talks to a guest program, and the owner's thread is not
+on the path. It speaks the protocol itself, from the host port it was
+given; `VsockDelegateConnection` does that (`connect`, `write`, `read`,
+`shutdown`, `close`, all synchronous). `vm.vsockUndelegate(hostPort)` ends
+it and resets the guest's end.
+
+```js
 const sock = await vm.connect(8000);             // TCP to the guest's 127.0.0.1:8000
 await new Response("hello\n").body.pipeTo(sock.writable);   // then EOF (a half-close)
 console.log(await new Response(sock.readable).text());
