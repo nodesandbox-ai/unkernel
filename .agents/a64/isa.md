@@ -54,7 +54,7 @@ kernel never decodes an MRS.
 
 ## Optional features and HWCAP
 
-| `KW_ISA_*` | HWCAP | ID_AA64ISAR0_EL1 | Instructions |
+| `KW_ISA_*` | HWCAP | ID_AA64ISAR0_EL1 (LRCPC: ISAR1) | Instructions |
 | --- | --- | --- | --- |
 | AES | AES | AES = 1 | AESE, AESD, AESMC, AESIMC |
 | PMULL | PMULL | AES = 2 | PMULL/PMULL2 .1Q |
@@ -64,6 +64,7 @@ kernel never decodes an MRS.
 | CRC32 | CRC32 | CRC32 = 1 | CRC32B/H/W/X, CRC32C* |
 | LSE | ATOMICS | Atomic = 2 | LD<op>, SWP, CAS, CASP |
 | SHA3 | SHA3 | SHA3 = 1 | EOR3, BCAX, RAX1, XAR |
+| LRCPC | LRCPC | LRCPC = 1 | LDAPR (B, H, W, X) |
 
 The architecture has no SHA-512 without SHA-256, so `kw_set_isa` keeps
 SHA512 only with SHA2: `kw.isa=-sha2` turns both off, `kw.isa=-sha512`
@@ -117,8 +118,10 @@ LDADD, LDCLR, LDEOR, LDSET, LDSMAX, LDSMIN, LDUMAX, LDUMIN and SWP
 (`size 111 0 00 A R 1 Rs o3 opc 00 Rn Rt`, routed from ldst.zig: bit 24 =
 0, bit 21 = 1, bits 11..10 = 00), CAS (from excl.zig: o2 = 1, o1 = 1) and
 CASP (o2 = 0, o1 = 1, size 0x), every size and A/L variant; ST<op> is
-LD<op> with Rt = XZR. ILLEGAL: all of it while `.lse` is off; V = 1
-(FEAT_LSFE); o3 = 1 with opc != 000 (LDAPR, ST64B, LD64B, RCW); CAS/CASP
+LD<op> with Rt = XZR. LDAPR (`.lrcpc`: o3 = 1, opc = 100, A = 1, R = 0, Rs =
+11111) is decoded there too and is excl.zig's load-acquire. ILLEGAL: all
+of LSE while `.lse` is off; V = 1 (FEAT_LSFE); o3 = 1 with any other opc
+(ST64B, LD64B, RCW); CAS/CASP
 with Rt2 != 11111; CASP with an odd Rs or Rt. Rs = 30 in CASP pairs x30
 with XZR.
 

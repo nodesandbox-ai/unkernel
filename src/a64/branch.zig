@@ -199,17 +199,24 @@ pub fn idAa64isar0(s: c.St) u64 {
     return v;
 }
 
+/// ID_AA64ISAR1_EL1 as Linux shows it to EL0: LRCPC 1 (LDAPR) with
+/// `.lrcpc`; everything else (DPB, PAC, JSCVT, FCMA, LRCPC2, ...) is 0.
+pub fn idAa64isar1(s: c.St) u64 {
+    return if (c.has(s, .lrcpc)) 1 << 20 else 0;
+}
+
 /// An ID register of the space Linux emulates for EL0 (cpufeature.c,
 /// emulate_sys_reg): op0 = 3, op1 = 0, CRn = 0, CRm = 2..7, any op2. Its
 /// user view: visible fields describe kwemu, hidden fields show Linux's
 /// safe values, and the AArch32 registers (no AArch32 at EL0), the
-/// untracked and the unallocated ones read 0. ID_AA64PFR1, ISAR1, ISAR2,
+/// untracked and the unallocated ones read 0. ID_AA64PFR1, ISAR2,
 /// MMFR1, MMFR2, ZFR0 are 0 in ARMv8.0 without the optional features.
 pub fn idReg(s: c.St, crm: u32, op2: u32) u64 {
     return switch ((crm << 3) | op2) {
         (4 << 3) | 0 => id_aa64pfr0,
         (5 << 3) | 0 => id_aa64dfr0,
         (6 << 3) | 0 => idAa64isar0(s),
+        (6 << 3) | 1 => idAa64isar1(s),
         (7 << 3) | 0 => id_aa64mmfr0,
         else => 0,
     };

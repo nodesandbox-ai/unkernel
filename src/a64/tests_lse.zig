@@ -332,7 +332,9 @@ test "a64 lse: ILLEGAL while disabled, reserved neighbours ILLEGAL, ID_AA64ISAR0
         ldop(3, 0, 0, .add, 1, 3, 2) | (1 << 15) | (1 << 12), // o3 = 1, opc = 001 (ST64BV0, RCWCLR)
         ldop(3, 0, 0, .add, 1, 3, 2) | (1 << 15) | (2 << 12),
         ldop(3, 0, 0, .add, 1, 3, 2) | (1 << 15) | (3 << 12), // ST64B, LD64B
-        ldop(3, 1, 0, .add, 31, 3, 2) | (1 << 15) | (4 << 12), // LDAPR (FEAT_LRCPC)
+        ldop(3, 1, 0, .add, 30, 3, 2) | (1 << 15) | (4 << 12), // LDAPR with Rs != 11111
+        ldop(3, 1, 1, .add, 31, 3, 2) | (1 << 15) | (4 << 12), // LDAPR with R = 1
+        ldop(3, 0, 0, .add, 31, 3, 2) | (1 << 15) | (4 << 12), // LDAPR with A = 0
         ldop(3, 0, 0, .add, 1, 3, 2) | (1 << 15) | (5 << 12),
         ldop(3, 0, 0, .add, 1, 3, 2) | (1 << 15) | (7 << 12),
         casw(3, 0, 0, 1, 3, 2) & ~@as(u32, 1 << 10), // CAS with Rt2 != 11111
@@ -363,6 +365,56 @@ test "a64 lse: ILLEGAL while disabled, reserved neighbours ILLEGAL, ID_AA64ISAR0
     m.code(0x14000, &.{ mrs_isar0, svc0 });
     try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(10));
     try t.expectEqual(@as(u64, 0), (m.regs.x[0] >> 20) & 15);
+}
+
+/// LDAPR: size 111 0 00 1 0 1 11111 1 100 00 Rn Rt
+fn ldapr(size: u32, rn: u32, rt: u32) u32 {
+    return (size << 30) | 0x38bf_c000 | (rn << 5) | rt;
+}
+
+test "a64 lse: LDAPR of every size, SP base, alignment, the feature switch, ID_AA64ISAR1_EL1.LRCPC" {
+    try t.expectEqual(@as(u32, 0xb8bfc008), ldapr(2, 0, 8)); // ldapr w8, [x0]
+    try t.expectEqual(@as(u32, 0xf8bfc3e1), ldapr(3, 31, 1)); // ldapr x1, [sp]
+    try t.expectEqual(@as(u32, 0x38bfc062), ldapr(0, 3, 2)); // ldaprb w2, [x3]
+    try t.expectEqual(@as(u32, 0x78bfc062), ldapr(1, 3, 2)); // ldaprh w2, [x3]
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    m.mapData(0x20000, 1);
+    put64(&m, 0x20000, 0xf1e2_d3c4_b5a6_9788);
+    m.regs.x[3] = 0x20000;
+    m.regs.sp = 0x20000;
+    for ([_]u64{ 0x88, 0x9788, 0xb5a6_9788, 0xf1e2_d3c4_b5a6_9788 }, 0..) |want, size| {
+        m.regs.x[2] = std.math.maxInt(u64);
+        m.code(0x10000 + 0x1000 * @as(u64, size), &.{ ldapr(@intCast(size), 3, 2), ldapr(@intCast(size), 31, 4), svc0 });
+        try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(10));
+        try t.expectEqual(want, m.regs.x[2]); // zero-extended
+        try t.expectEqual(want, m.regs.x[4]); // Rn = 31 is SP
+    }
+    // a misaligned address faults before anything is read
+    m.regs.x[3] = 0x20001;
+    m.regs.x[2] = 0xa2;
+    m.code(0x14000, &.{ldapr(3, 3, 2)});
+    try t.expectEqual(@as(u32, mach.EV_MISALIGNED), m.run(10));
+    try t.expectEqual(@as(u64, 0xa2), m.regs.x[2]);
+    m.regs.x[3] = 0x20000;
+    // ID_AA64ISAR1_EL1.LRCPC = 1 while enabled
+    const mrs_isar1: u32 = 0xd538_0620; // mrs x0, id_aa64isar1_el1
+    m.code(0x15000, &.{ mrs_isar1, svc0 });
+    try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(10));
+    try t.expectEqual(@as(u64, 1 << 20), m.regs.x[0]);
+    // disabled: ILLEGAL, nothing written, LRCPC = 0; LSE is not affected
+    try t.expectEqual(c.implemented & ~c.featureBit(.lrcpc), run.setIsa(m.cpu, c.implemented & ~c.featureBit(.lrcpc)));
+    m.code(0x16000, &.{ldapr(3, 3, 2)});
+    try t.expectEqual(@as(u32, mach.EV_ILLEGAL), m.run(10));
+    try t.expectEqual(@as(u64, 0xa2), m.regs.x[2]);
+    m.code(0x17000, &.{ mrs_isar1, ldop(3, 0, 0, .add, 1, 3, 2), svc0 });
+    try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(10));
+    try t.expectEqual(@as(u64, 0), m.regs.x[0]);
+    // without LSE it still runs
+    try t.expectEqual(c.implemented & ~c.featureBit(.lse), run.setIsa(m.cpu, c.implemented & ~c.featureBit(.lse)));
+    m.code(0x18000, &.{ ldapr(3, 3, 2), svc0 });
+    try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(10));
+    try t.expectEqual(get64(&m, 0x20000), m.regs.x[2]);
 }
 
 test "a64 lse: stores into the running block take effect at the next instruction" {

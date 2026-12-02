@@ -10,7 +10,7 @@
  * Guest ISA: AArch64, A64 instruction set, ARMv8.0-A user mode (EL0),
  * little-endian, with FP and AdvSIMD. No SVE, pointer authentication or
  * MTE; the PAC and BTI encodings in the hint space run as NOPs. The crypto
- * extensions, LSE atomics, SHA-512 and SHA-3 are optional features
+ * extensions, LSE atomics, LDAPR, SHA-512 and SHA-3 are optional features
  * (KW_ISA_*, below), enabled only when this build implements them.
  * .agents/a64.md lists which instructions are implemented; every other
  * encoding raises KW_EV_ILLEGAL.
@@ -80,7 +80,7 @@
 extern "C" {
 #endif
 
-#define KW_ABI_VERSION 4
+#define KW_ABI_VERSION 5
 
 /*
  * A64 register state of one task. Fixed layout (offsets in bytes): x[0..30]
@@ -207,6 +207,7 @@ uint32_t kw_abi_version(void);
 #define KW_ISA_SHA512	(1ULL << 6)	/* SHA512H, SHA512H2, SHA512SU0/1 (HWCAP_SHA512);
 					   needs KW_ISA_SHA2: kw_set_isa drops it without */
 #define KW_ISA_SHA3	(1ULL << 7)	/* EOR3, BCAX, RAX1, XAR (HWCAP_SHA3) */
+#define KW_ISA_LRCPC	(1ULL << 8)	/* LDAPR, B/H/W/X (HWCAP_LRCPC) */
 
 /* The KW_ISA_* features this kwemu build implements. */
 uint64_t kw_isa_supported(void);

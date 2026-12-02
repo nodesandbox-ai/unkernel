@@ -8,9 +8,15 @@
 //! and swaps (`size 001000 1 L 1 Rs o0 11111 Rn Rt`, CASP: `0 sz 001000 0 L
 //! 1 Rs o0 11111 Rn Rt`).
 //!
-//! ILLEGAL: everything while `.lse` is off; the rest of the atomic memory
-//! operation space (V = 1, FEAT_LSFE; o3 = 1 with opc != 000: LDAPR
-//! (FEAT_LRCPC), ST64B/LD64B, the RCW forms); CAS and CASP with Rt2 (the
+//! LDAPR (FEAT_LRCPC, ARMv8.3, `KW_ISA_LRCPC`) is encoded in the atomic
+//! memory operation space (`size 111 0 00 1 0 1 11111 1 100 00 Rn Rt`) and
+//! decoded here: it is excl.zig's load-acquire (every access here is at
+//! least as ordered as RCpc asks for).
+//!
+//! ILLEGAL: the LSE forms while `.lse` is off, LDAPR while `.lrcpc` is off
+//! or with Rs != 11111; the rest of the atomic memory operation space (V =
+//! 1, FEAT_LSFE; o3 = 1 with any other opc: ST64B/LD64B, the RCW forms);
+//! CAS and CASP with Rt2 (the
 //! should-be-one field) != 11111, CASP with an odd Rs or Rt (UNDEFINED in
 //! the Arm ARM).
 //!
@@ -59,7 +65,12 @@ pub const Op = enum(u4) { add = 0, clr = 1, eor = 2, set = 3, smax = 4, smin = 5
 /// Atomic memory operations: size 111 V 00 A R 1 Rs o3 opc 00 Rn Rt
 /// (ldst.zig routes bit 24 = 0, bit 21 = 1, bits 11..10 = 00 here).
 pub fn atomicOp(s: c.St, inst: u32) c.Error!c.Exit {
-    if (!c.has(s, .lse) or c.bit(inst, 26) or c.bit(inst, 25)) return c.ill(s, inst);
+    if (c.bit(inst, 26) or c.bit(inst, 25)) return c.ill(s, inst);
+    if (inst & 0x3fff_fc00 == 0x38bf_c000) { // LDAPR: A = 1, R = 0, Rs = 11111, o3 = 1, opc = 100
+        if (!c.has(s, .lrcpc)) return c.ill(s, inst);
+        return excl.loadAcquire(s, @intCast(c.bits(inst, 31, 30)), c.rn(inst), c.rd(inst));
+    }
+    if (!c.has(s, .lse)) return c.ill(s, inst);
     const opc = c.bits(inst, 14, 12);
     const op: Op = if (!c.bit(inst, 15)) @enumFromInt(opc) else if (opc == 0) .swp else return c.ill(s, inst);
     return ldOp(s, @intCast(c.bits(inst, 31, 30)), op, c.rm(inst), c.rn(inst), c.rd(inst));
