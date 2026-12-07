@@ -1,12 +1,18 @@
 {
   "name": "@nodesandbox-ai/unkernel",
-  "version": "0.3.0-nodesandbox.1",
+  "version": "0.0.1",
   "description": "Linux on WebAssembly: boot Alpine, Debian or your own aarch64 Linux userland in Node or the browser",
   "license": "MIT AND GPL-2.0-only",
   "author": "Pooya Parsa <pooya@pi0.io>",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/nodesandbox-ai/unkernel.git"
+  },
+  "upstream": {
+    "name": "unkernel",
+    "version": "0.3.0",
+    "repository": "https://github.com/pithings/unkernel",
+    "commit": "7bd38d8854f9e66c1c3c529c9afa37b138e3f038"
   },
   "publishConfig": {
     "access": "public"
@@ -81,6 +87,8 @@
     "test:bluetooth": "node --test test/bluetooth-host.test.ts test/bluetooth.test.ts",
     "test:usb-host": "node --test test/usb-host.test.ts",
     "test:usb": "node --test test/usb-host.test.ts test/usb.test.ts",
+    "build:sandbox": "node scripts/build-sandbox.mjs",
+    "release": "node scripts/release.mjs",
     "unkernel": "node js/cli.ts",
     "dev": "pnpm -C web dev",
     "build:web": "pnpm -C web build",
