@@ -19,6 +19,9 @@
 #                             shutdown at poweroff
 #   /usr/lib/kw-distro        "alpine"
 #   /usr/lib/kw-image         alpine-<version>-<hash of the tree>
+#   bash, git, curl, jq,      what a coding agent expects of a machine (pinned
+#   less, zstd, rg            in pins.sh), installed as doas is, below; rg as
+#                             a file (pins.sh)
 #   doas, doas-sudo-shim      `sudo` (pinned in pins.sh: ALPINE_APKS), which
 #                             the image's own apk installs at build time in
 #                             a boot of the tree on the base bundle
@@ -88,7 +91,7 @@ else
 	(KW_DISTRO_FORMATS=erofs KW_EROFS_COMPRESS=none KW_DISTRO_HINT=0 \
 		distro_images "$gen" "$stage" "$ALPINE_TARBALL" "alpine-$ALPINE_VERSION") >/dev/null
 	u=/run/kw-lower/kw/tmp/upper
-	node "$guest/tools/vm-run.ts" "$base_bundle" "$distro_out/$gen.erofs" --timeout 300 \
+	node "$guest/tools/vm-run.ts" "$base_bundle" "$distro_out/$gen.erofs" --timeout 900 \
 		--get /tmp/kw-pkgs.tar="$distro_out/$gen.pkgs.tar" --get /tmp/kw-gone="$distro_out/$gen.gone" "
 		set -e
 		[ -d $u ]
@@ -109,6 +112,10 @@ else
 	while read -r p; do rm -rf "${stage:?}/${p#./}"; done < "$distro_out/$gen.gone"
 	tar -xpf "$distro_out/$gen.pkgs.tar" -C "$stage" --no-same-owner
 	rm -f "$distro_out/$gen".{erofs,tar,id,pkgs.tar,gone}
+	# ripgrep's program, from its package (pins.sh says why not the package).
+	fetch_verified "$ALPINE_RIPGREP_URL" "$dl/alpine-apks/${ALPINE_RIPGREP_URL##*/}" "$ALPINE_RIPGREP_SHA256"
+	tar -xzf "$dl/alpine-apks/${ALPINE_RIPGREP_URL##*/}" -C "$stage" usr/bin/rg 2>/dev/null
+	[ -x "$stage/usr/bin/rg" ] || { echo "alpine: no usr/bin/rg in ${ALPINE_RIPGREP_URL##*/}" >&2; exit 1; }
 fi
 
 # --- the user ----------------------------------------------------------------------
