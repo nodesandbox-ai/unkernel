@@ -125,4 +125,49 @@ if [ -x "$stage/usr/bin/doas" ] && [ -x "$stage/usr/bin/sudo" ]; then
 		MIRROR="Alpine's" AUTO=KW_AUTO_APK DISTRO=alpine REPO=https://github.com/pithings/unkernel
 fi
 
+# --- coding agents (an experiment: KW_ALPINE_AGENTS="codex claude opencode") ----
+# The named agents as files of the image, on PATH from /usr/local/bin. Over
+# 16 MiB the image is read lazily, so a boot fetches none of them and each
+# comes down when it first runs.
+if [ -n "${KW_ALPINE_AGENTS:-}" ]; then
+	a="$stage/usr/local/lib/agents"
+	mkdir -p "$stage/usr/local/bin" "$dl/agents"
+	for agent in $KW_ALPINE_AGENTS; do
+		mkdir -p "$a/$agent"
+		case $agent in
+		claude)
+			[ -f "$dl/agents/claude.zst" ] || curl -fsSL -o "$dl/agents/claude.zst" https://downloads.claude.ai/claude-code-releases/2.1.332/linux-arm64-musl/claude.zst
+			zstd -dcq "$dl/agents/claude.zst" > "$a/claude/2.1.332"
+			chmod 755 "$a/claude/2.1.332"
+			ln -sfn ../lib/agents/claude/2.1.332 "$stage/usr/local/bin/claude" ;;
+		opencode)
+			[ -f "$dl/agents/opencode.tgz" ] || curl -fsSL -o "$dl/agents/opencode.tgz" https://registry.npmjs.org/@opencode/cli-linux-arm64-musl/-/cli-linux-arm64-musl-2.4.5.tgz
+			tar -xzOf "$dl/agents/opencode.tgz" package/bin/opencode > "$a/opencode/opencode"
+			chmod 755 "$a/opencode/opencode"
+			ln -sfn ../lib/agents/opencode/opencode "$stage/usr/local/bin/opencode" ;;
+		codex)
+			[ -f "$dl/agents/codex.tgz" ] || curl -fsSL -o "$dl/agents/codex.tgz" https://registry.npmjs.org/@openai/codex/-/codex-0.175.0-linux-arm64.tgz
+			tar -xzf "$dl/agents/codex.tgz" -C "$a/codex" --strip-components=2 package/vendor
+			codex=$(cd "$stage" && find usr/local/lib/agents/codex -type f -name codex | head -n 1)
+			[ -n "$codex" ] || { echo "alpine: no codex program in its package" >&2; exit 1; }
+			chmod 755 "$stage/$codex"
+			ln -sfn "../../../$codex" "$stage/usr/local/bin/codex" ;;
+		antigravity)
+			# What antigravity.google/cli/install.sh fetches for linux_arm64_musl (its manifest's url and sha512).
+			agy=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.27-6126849739325440/linux-arm-musl/cli_linux_arm64_musl.tar.gz
+			agy_sha512=f5eb581d81cebb247c7a5aefb8d6cdb1db75cb2e5a44aa438697486a1df95e919716dccd681978cbff3ecf6e401651c3decd2587cdddce1090207f609d1e66ab
+			[ -f "$dl/agents/agy.tar.gz" ] || curl -fsSL -o "$dl/agents/agy.tar.gz" "$agy"
+			[ "$(sha512sum "$dl/agents/agy.tar.gz" | cut -d' ' -f1)" = "$agy_sha512" ] || { echo "alpine: antigravity's archive does not match its checksum" >&2; exit 1; }
+			rm -rf "$dl/agents/agy" && mkdir "$dl/agents/agy" && tar -xzf "$dl/agents/agy.tar.gz" -C "$dl/agents/agy"
+			[ -f "$dl/agents/agy/antigravity" ] || { echo "alpine: no antigravity program in its archive" >&2; ls -la "$dl/agents/agy" >&2; exit 1; }
+			mv "$dl/agents/agy/antigravity" "$a/antigravity/agy" && rm -rf "$dl/agents/agy"
+			chmod 755 "$a/antigravity/agy"
+			ln -sfn ../lib/agents/antigravity/agy "$stage/usr/local/bin/agy" ;;
+		*) echo "alpine: no agent '$agent' (KW_ALPINE_AGENTS)" >&2; exit 1 ;;
+		esac
+	done
+	sha256sum "$dl/agents/"*.* >&2
+	(cd "$stage" && du -sm usr/local/lib/agents/* >&2 && ls -l usr/local/bin >&2)
+fi
+
 distro_images alpine "$stage" "$ALPINE_TARBALL" "alpine-$ALPINE_VERSION" "${user_owner[@]}"
